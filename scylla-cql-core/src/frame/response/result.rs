@@ -307,51 +307,53 @@ impl ColumnType<'_> {
         }
     }
 
-    /// Returns the size in bytes of a serialized value of this type, counting each
-    /// part of variable size as 0 bytes. Empty values, and tuples and UDTs with
+    /// Returns the size in bytes of a serialized value of this type, or `None` if
+    /// the type has a part of variable size. Empty values, and tuples and UDTs with
     /// null fields, are smaller.
     ///
-    /// Unlike [`type_size_for_vector`](Self::type_size_for_vector), this counts all
-    /// fixed-size native types.
-    pub(crate) fn size_hint(&self) -> usize {
+    /// Unlike [`type_size_for_vector`](Self::type_size_for_vector), this knows the
+    /// size of all fixed-size native types.
+    pub(crate) fn fixed_size(&self) -> Option<usize> {
         match self {
             ColumnType::Native(native) => match native {
-                NativeType::Boolean | NativeType::TinyInt => 1,
-                NativeType::SmallInt => 2,
-                NativeType::Date | NativeType::Float | NativeType::Int => 4,
+                NativeType::Boolean | NativeType::TinyInt => Some(1),
+                NativeType::SmallInt => Some(2),
+                NativeType::Date | NativeType::Float | NativeType::Int => Some(4),
                 NativeType::BigInt
                 | NativeType::Counter
                 | NativeType::Double
                 | NativeType::Time
-                | NativeType::Timestamp => 8,
-                NativeType::Timeuuid | NativeType::Uuid => 16,
+                | NativeType::Timestamp => Some(8),
+                NativeType::Timeuuid | NativeType::Uuid => Some(16),
                 NativeType::Ascii
                 | NativeType::Blob
                 | NativeType::Decimal
                 | NativeType::Duration
                 | NativeType::Inet
                 | NativeType::Text
-                | NativeType::Varint => 0,
+                | NativeType::Varint => None,
             },
             // A vector prefixes each element with its length if Cassandra doesn't
-            // treat the element type as fixed size. Such vectors count as 0 bytes.
-            ColumnType::Vector { .. } => self.type_size_for_vector().unwrap_or(0),
-            ColumnType::Tuple(field_types) => Self::fields_size_hint(field_types.iter()),
+            // treat the element type as fixed size. Such vectors count as variable size.
+            ColumnType::Vector { .. } => self.type_size_for_vector(),
+            ColumnType::Tuple(field_types) => Self::fixed_size_with_lengths(field_types.iter()),
             ColumnType::UserDefinedType { definition, .. } => {
-                Self::fields_size_hint(definition.field_types.iter().map(|(_, typ)| typ))
+                Self::fixed_size_with_lengths(definition.field_types.iter().map(|(_, typ)| typ))
             }
-            ColumnType::Collection { .. } => 0,
+            ColumnType::Collection { .. } => None,
         }
     }
 
-    /// Returns the size hint of a tuple or UDT value with fields of the given types.
-    fn fields_size_hint<'a>(field_types: impl Iterator<Item = &'a Self>) -> usize
+    /// Returns the total size in bytes of serialized values of the given types, each
+    /// preceded by its [int] length, or `None` if any of them has a variable size.
+    pub(crate) fn fixed_size_with_lengths<'a>(
+        types: impl Iterator<Item = &'a Self>,
+    ) -> Option<usize>
     where
         Self: 'a,
     {
-        // Each field is an [int] length followed by its bytes.
-        field_types
-            .map(|typ| size_of::<i32>() + typ.size_hint())
+        types
+            .map(|typ| Some(size_of::<i32>() + typ.fixed_size()?))
             .sum()
     }
 

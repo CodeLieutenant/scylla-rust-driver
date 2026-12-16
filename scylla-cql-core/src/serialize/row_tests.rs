@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::frame::response::result::{ColumnSpec, ColumnType, NativeType, TableSpec};
+use crate::frame::response::result::{
+    CollectionType, ColumnSpec, ColumnType, NativeType, TableSpec,
+};
 use crate::frame::types::RawValue;
 use crate::serialize::row::{
     BuiltinSerializationError, BuiltinSerializationErrorKind, BuiltinTypeCheckError,
@@ -453,6 +455,42 @@ fn vec_value_list() {
             RawValue::Value([0, 0, 0, 3].as_ref())
         ]
     );
+}
+
+#[test]
+fn fixed_size_row_is_serialized_with_one_allocation() {
+    let int = ColumnType::Native(NativeType::Int);
+    let cols = &[
+        col("a", int.clone()),
+        col("b", ColumnType::Native(NativeType::BigInt)),
+        col("c", ColumnType::Tuple(vec![int.clone(), int])),
+    ];
+    let serialized = serialize_values((1_i32, 2_i64, (3_i32, 4_i32)), cols);
+
+    assert_eq!(serialized.buffer_size(), 8 + 12 + 20);
+    assert_eq!(
+        serialized.serialized_values.capacity(),
+        serialized.buffer_size()
+    );
+}
+
+#[test]
+fn fixed_size_is_unknown_with_any_variable_size_part() {
+    let int = ColumnType::Native(NativeType::Int);
+    let text = ColumnType::Native(NativeType::Text);
+    let list = ColumnType::Collection {
+        frozen: false,
+        typ: CollectionType::List(Box::new(int.clone())),
+    };
+    let tuple = ColumnType::Tuple(vec![int.clone(), text.clone()]);
+
+    for variable in [text, list, tuple] {
+        assert_eq!(variable.fixed_size(), None);
+        assert_eq!(
+            ColumnType::fixed_size_with_lengths([&int, &variable].into_iter()),
+            None
+        );
+    }
 }
 
 fn serialize_values<T: SerializeRow>(vl: T, columns: &[ColumnSpec]) -> SerializedValues {

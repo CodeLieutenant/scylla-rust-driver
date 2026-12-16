@@ -524,15 +524,14 @@ impl SerializedValues {
         ctx: &RowSerializationContext,
         row: &T,
     ) -> Result<Self, SerializationError> {
-        // Each value is an [int] length followed by its bytes. Reserving the lengths
-        // and the fixed-size parts of values up front saves growing the buffer, fully
-        // when no column has a variable size.
-        let expected_size = ctx
-            .columns()
-            .iter()
-            .map(|spec| size_of::<i32>() + spec.typ().size_hint())
-            .sum();
-        Self::from_closure_with_capacity(expected_size, |writer| row.serialize(ctx, writer))
+        // Reserving the exact size serializes a row of only fixed-size values with one
+        // allocation. A partial reservation would still have to grow, and that `realloc`
+        // is costly: the block can come from the arena of another thread, for example
+        // one that held a bound string, and then glibc locks that arena.
+        let capacity =
+            ColumnType::fixed_size_with_lengths(ctx.columns().iter().map(|spec| spec.typ()))
+                .unwrap_or(0);
+        Self::from_closure_with_capacity(capacity, |writer| row.serialize(ctx, writer))
             .map(|(sr, _)| sr)
     }
 
